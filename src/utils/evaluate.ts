@@ -31,12 +31,23 @@ const evaluateBinaryExpr = (left: any, right: any, operator: NodeT<'BinaryExpres
   }
 }
 
-type EvaluationResult = { value: unknown }
+// A logical expression can have a known truthiness without a known value.
+type EvaluationResult = { value: unknown } | { truthy: boolean }
+
+const truthiness = (result: EvaluationResult | undefined): boolean | undefined => {
+  if (result != null) return 'value' in result ? !!result.value : result.truthy
+}
 
 class Evaluator {
   private cache = new Map<NodePath, EvaluationResult | undefined>()
 
-  getEvaluated(path: NodePath): EvaluationResult | undefined {
+  // Callers that need an exact value cannot use a truthiness-only result.
+  getEvaluated(path: NodePath): { value: unknown } | undefined {
+    const result = this.getResult(path)
+    if (result != null && 'value' in result) return result
+  }
+
+  getResult(path: NodePath): EvaluationResult | undefined {
     /* istanbul ignore if */
     if (this.cache.has(path)) {
       const cachedResult = this.cache.get(path)
@@ -72,27 +83,28 @@ class Evaluator {
 
       case 'UnaryExpression': {
         const aPath = path as NodePathT<'UnaryExpression'>
-        const arg = this.getEvaluated(aPath.get('argument'))
+        const arg = this.getResult(aPath.get('argument'))
         if (arg == null) return
+
+        const operator = aPath.node!.operator
+        if (operator === '!') return { value: !truthiness(arg) }
+        if (operator === 'void') return { value: undefined }
+        if (!('value' in arg)) return
 
         const argVal = arg.value as any
 
-        switch (aPath.node!.operator) {
+        switch (operator) {
           case '+':
             return { value: +argVal }
           case '-':
             return { value: -argVal }
-          case '!':
-            return { value: !argVal }
           case '~':
             return { value: ~argVal }
           case 'typeof':
             return { value: typeof argVal }
-          case 'void':
-            return { value: undefined }
           case 'delete': break
           /* istanbul ignore next */
-          default: assertNever(aPath.node!.operator)
+          default: assertNever(operator)
         }
 
         break
@@ -100,60 +112,29 @@ class Evaluator {
 
       case 'LogicalExpression': {
         const aPath = path as NodePathT<'LogicalExpression'>
-        const left = this.getEvaluated(aPath.get('left'))
-        const right = this.getEvaluated(aPath.get('right'))
+        const operator = aPath.node!.operator
+        const left = this.getResult(aPath.get('left'))
 
-        switch (aPath.node!.operator) {
-          case '&&': {
-            // If any of them is falsy, the expression will return `false`
-            if (
-              left != null && !left.value ||
-              right != null && !right.value
-            ) {
-              return { value: false }
-            }
-            // If both of them are truthy, the expression will return `true`
-            if (
-              left != null && left.value &&
-              right != null && right.value
-            ) {
-              return { value: true }
-            }
-            break
+        if (operator === '??') {
+          if (left == null) return
+          if ('value' in left) {
+            return left.value == null ? this.getResult(aPath.get('right')) : left
           }
-          case '||': {
-            // If any of them is truthy, the expression will always return `true`
-            if (
-              left != null && left.value ||
-              right != null && right.value
-            ) {
-              return { value: true }
-            }
-            // If both of them are falsy, the expression will always return `false`
-            if (
-              left != null && !left.value &&
-              right != null && !right.value
-            ) {
-              return { value: false }
-            }
-            break
-          }
-          case '??': {
-            // Return left if it's not nullish
-            // Return right if left is nullish
-            if (left != null) {
-              if (left.value != null) {
-                return left
-              } else if (right != null) {
-                return right
-              }
-            }
-            break
-          }
-          /* istanbul ignore next */
-          default: assertNever(aPath.node!.operator)
+          // A falsy value may or may not be nullish.
+          if (left.truthy) return left
+          if (truthiness(this.getResult(aPath.get('right'))) === false) return left
+          return
         }
 
+        const shortCircuitOn = operator === '||'
+        if (left != null) {
+          return truthiness(left) === shortCircuitOn ? left : this.getResult(aPath.get('right'))
+        }
+
+        // Both possible results are truthy for x || 1 and falsy for x && 0.
+        if (truthiness(this.getResult(aPath.get('right'))) === shortCircuitOn) {
+          return { truthy: shortCircuitOn }
+        }
         break
       }
 
@@ -209,10 +190,10 @@ class Evaluator {
 
       case 'ConditionalExpression': {
         const aPath = path as NodePathT<'ConditionalExpression'>
-        const test = this.getEvaluated(aPath.get('test'))
+        const test = truthiness(this.getResult(aPath.get('test')))
         if (test == null) return
 
-        return this.getEvaluated(aPath.get(test.value ? 'consequent' : 'alternate'))
+        return this.getResult(aPath.get(test ? 'consequent' : 'alternate'))
       }
     }
   }
@@ -223,8 +204,7 @@ class Evaluator {
  * @returns An object with property `value` if evaluation is successful, otherwise `undefined`
  */
 export const evaluate = (path: NodePath): { value: unknown } | undefined => {
-  const result = new Evaluator().evaluate(path)
-  if (result != null) return { value: result.value }
+  return new Evaluator().getEvaluated(path)
 }
 
 /**
@@ -232,6 +212,5 @@ export const evaluate = (path: NodePath): { value: unknown } | undefined => {
  * @returns `true` or `false` if the evaluation is successful, otherwise `undefined`
  */
 export const evaluateTruthy = (path: NodePath): boolean | undefined => {
-  const result = evaluate(path)
-  if (result != null) return !!result.value
+  return truthiness(new Evaluator().evaluate(path))
 }

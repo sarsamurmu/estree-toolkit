@@ -127,6 +127,37 @@ describe('evaluate', () => {
   })
 
   describe('Logical expressions', () => {
+    test.each([
+      ['1 && 2', { value: 2 }],
+      ['0 || "x"', { value: 'x' }],
+      ['"" && unknown', { value: '' }],
+      ['undefined && unknown', { value: undefined }],
+      ['null && unknown', { value: null }],
+      ['({ x: 1 }) || unknown', { value: { x: 1 } }],
+      ['true && unknown', undefined],
+      ['false || unknown', undefined],
+      ['unknown && 0', undefined],
+      ['typeof (unknown || 1)', undefined],
+      ['(unknown && 0) ?? 1', undefined],
+      ['({ port: 0 || 8080 })', { value: { port: 8080 } }],
+      ['({ host: env.HOST || "localhost" })', undefined],
+      ['(unknown || "x") && 2', { value: 2 }],
+      ['(unknown && 0) || 3', { value: 3 }],
+      ['!(unknown && 0)', { value: true }],
+      ['unknown || "x" ? 2 : 3', { value: 2 }],
+      ['0 && (1 in null)', { value: 0 }],
+      ['"ok" || (1 in null)', { value: 'ok' }],
+      ['0 ?? (1 in null)', { value: 0 }]
+    ] as const)('%s', (expression, expected) => {
+      traverse(parseModule(expression), {
+        ExpressionStatement(path) {
+          expect(u.evaluate(path.get('expression'))).toStrictEqual(expected)
+        }
+      })
+
+      expect.assertions(1)
+    })
+
     test('&&', () => {
       (
         [
@@ -151,7 +182,7 @@ describe('evaluate', () => {
     test('||', () => {
       (
         [
-          ['unknown || true', { value: true }],
+          ['unknown || true', undefined],
           ['true || false', { value: true }],
           ['false || false', { value: false }],
           ['unknown || false', undefined]
@@ -350,6 +381,29 @@ describe('evaluate', () => {
 })
 
 describe('evaluateTruthy', () => {
+  test.each([
+    ['unknown || true', true],
+    ['unknown && 0', false],
+    ['unknown || 0', undefined],
+    ['unknown && 1', undefined],
+    ['(unknown || "x") && 0', false],
+    ['(unknown && 0) || "x"', true],
+    ['(unknown && 0) ?? "x"', undefined],
+    ['(unknown && 0) ?? 0', false],
+    ['(unknown || 1) ?? (1 in null)', true],
+    ['null ?? (unknown || "x")', true],
+    ['0 && (1 in null)', false],
+    ['"ok" || (1 in null)', true]
+  ] as const)('%s', (expression, expected) => {
+    traverse(parseModule(expression), {
+      ExpressionStatement(path) {
+        expect(u.evaluateTruthy(path.get('expression'))).toBe(expected)
+      }
+    })
+
+    expect.assertions(1)
+  })
+
   test('returns true', () => {
     const ast = parseModule('1 + 1')
 
