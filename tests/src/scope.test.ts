@@ -437,6 +437,91 @@ describe('binding registration', () => {
   })
 })
 
+describe('body scope boundaries', () => {
+  test.each([
+    'function f(arg = value) { let value; value }',
+    '(function (arg = value) { const value = 0; value })',
+    '(arg = value) => { var value; value }',
+    '({ method(arg = () => value) { let value; value } })',
+    'function f({ [value]: arg }) { let value; value }',
+    'function f([, { arg = value }]) { let value; value }',
+    'function f(...[arg = value]) { let value; value }',
+    'try {} catch ({ arg = value }) { let value; value }',
+    'for (value;;) { let value; value }',
+    'for (; value;) { let value; value }',
+    'for (;; value) { let value; value }',
+    'for (const key in value) { let value; value }',
+    'for (const item of value) { let value; value }',
+    'while (value) { let value; value }',
+    'do { let value; value } while (value)'
+  ])('resolves the outer and body references separately in %s', (statement) => {
+    const ast = parseModule('const value = 1; ' + statement)
+    traverse(ast, {
+      $: { scope: true },
+      Identifier(path) {
+        if (path.node.name !== 'value' || path.key === 'id') return
+        const binding = path.scope.getBinding('value')
+        const inBody = path.parent.type === 'ExpressionStatement'
+        expect(binding.scope.path.type).toBe(inBody ? 'BlockStatement' : 'Program')
+        expect(binding.references).toHaveLength(1)
+        expect(binding.references[0]).toBe(path)
+      }
+    })
+    expect.assertions(6)
+  })
+
+  test('keeps unresolved defaults global and resolves other parameters in the header and body', () => {
+    const ast = parseModule('function f(a, b = a, c = missing) { let missing; return a }')
+    traverse(ast, {
+      $: { scope: true },
+      Identifier(path) {
+        if (path.node.name === 'missing' && path.key === 'right') {
+          expect(path.scope.getBinding('missing')).toBeUndefined()
+          expect(path.scope.getGlobalBinding('missing').references).toEqual([path])
+        }
+      },
+      FunctionDeclaration(path) {
+        expect(path.scope.getOwnBinding('a').references).toHaveLength(2)
+      }
+    })
+    expect.assertions(3)
+  })
+
+  test.each([
+    'var running = i',
+    'if (ok) var running = i',
+    'if (ok) break; else label: var running = i'
+  ])('preserves visibility of loop and var declarations in %s', (statement) => {
+    const ast = parseModule('for (let i = 0; running; i++) { ' + statement + ' }')
+    traverse(ast, {
+      $: { scope: true },
+      ForStatement(path) {
+        expect(path.scope.getBinding('running').kind).toBe('var')
+        expect(path.scope.getBinding('running').references).toEqual([path.get('test')])
+      },
+      Identifier(path) {
+        if (path.node.name === 'i' && path.key === 'init') {
+          expect(path.scope.getBinding('i').kind).toBe('let')
+          expect(path.scope.getBinding('i').references).toContain(path)
+        }
+      }
+    })
+    expect.assertions(4)
+  })
+
+  test('renames outer updates without changing the body binding', () => {
+    const ast = parseModule('let i; for (; i; i++) { let i; i++ }')
+    traverse(ast, {
+      $: { scope: true },
+      Program(path) {
+        expect(path.scope.getOwnBinding('i').constantViolations).toHaveLength(1)
+        path.scope.renameBinding('i', 'outer')
+      }
+    })
+    expect(generate(ast)).toBe(generate(parseModule('let outer; for (; outer; outer++) { let i; i++ }')))
+  })
+})
+
 describe('constant violations', () => {
   test('in AssignmentExpression and UpdateExpression', () => {
     const ast = parseModule(`

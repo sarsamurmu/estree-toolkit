@@ -35,30 +35,30 @@ type ScopedNode = typeof scopedNodeTypes[number]
 
 const scopedNodesTypesSet = new Set<Node['type']>(scopedNodeTypes)
 
-const shouldBlockStatementMakeScope = (parent: Node | null) => {
-  /*
-    Don't create a new scope if `BlockStatement` is placed in these places
-      - for (let x in f) {}    -- ForInStatement -> BlockStatement
-      - () => {}               -- ArrowFunctionExpression -> BlockStatement
-      - function () {}         -- FunctionExpression -> BlockStatement
-      - while (x) {}           -- WhileStatement -> BlockStatement
-      - ...
-    But not in these cases
-      - { let x; { let x; } }  -- BlockStatement -> BlockStatement
-      - { }                    -- Program -> BlockStatement
-  */
-
-  if (
-    parent != null &&
-    parent.type !== 'BlockStatement' &&
-    parent.type !== 'Program' &&
-    scopedNodesTypesSet.has(parent.type)
-  ) {
-    return false
+const hasParameterExpression = (pattern: Pattern): boolean => {
+  switch (pattern.type) {
+    case 'AssignmentPattern': return true
+    case 'RestElement': return hasParameterExpression(pattern.argument)
+    case 'ArrayPattern':
+      return pattern.elements.some((element) => element != null && hasParameterExpression(element))
+    case 'ObjectPattern':
+      return pattern.properties.some((property) => property.type === 'RestElement'
+        ? hasParameterExpression(property.argument)
+        : property.computed || (property.value != null && hasParameterExpression(property.value)))
+    default: return false
   }
+}
 
+const shouldBlockStatementMakeScope = (parent: Node | null) => {
+  // Defaults and computed keys run before body bindings exist. Keep the
+  // shared scope for parameter lists that have no expressions to evaluate.
+  if (is.function(parent)) return parent.params.some(hasParameterExpression)
+  if (is.catchClause(parent)) return parent.param != null && hasParameterExpression(parent.param)
   return true
 }
+
+const isLoopOrCatchBody = (path: NodePath) =>
+  path.type === 'BlockStatement' && (is.loop(path.parent) || is.catchClause(path.parent))
 
 const shouldMakeScope = (path: NodePath): boolean => {
   if (path.node == null) return false
@@ -938,13 +938,32 @@ const registerConstantViolationFromPattern = (path: NodePath<Pattern>, state: Cr
 
 const registerVariableDeclaration = (path: NodePathT<'VariableDeclaration'>, scope: Scope) => {
   const kind = path.node!.kind
+  const registeredInHeader = kind === 'var' && isLoopOrCatchBody(scope.path)
   const declarators = path.get('declarations')
   for (let i = 0; i < declarators.length; i++) {
     const declarator = declarators[i]
+    if (registeredInHeader) {
+      // Skip the binding identifiers, but still visit defaults and initializers in the body.
+      findVisiblePathsInPattern(declarator.get('id'), [])
+      continue
+    }
     // NOTE: When the kind is `using` and `await using`, we don't really need to
     // extract from pattern, because destructuring is not supported with
     // `using` and `await using`
     registerBindingFromPattern(declarator.get('id'), scope, kind, declarator)
+  }
+}
+
+// Keep var declarations visible to the header, including declarations
+// under statements that don't introduce a scope of their own.
+const registerBodyVars = (path: NodePath<AliasMap['Statement']>, scope: Scope) => {
+  if (is.variableDeclaration(path, { kind: 'var' })) {
+    registerVariableDeclaration(path, scope)
+  } else if (is.ifStatement(path)) {
+    registerBodyVars(path.get('consequent'), scope)
+    if (path.has('alternate')) registerBodyVars(path.get('alternate'), scope)
+  } else if (is.labeledStatement(path) || is.withStatement(path)) {
+    registerBodyVars(path.get('body'), scope)
   }
 }
 
@@ -1043,14 +1062,13 @@ const crawlerVisitor: {
     }
   }
 
-  // But things are kind of different for `BlockStatement`
-  //                - (see the comments of `shouldBlockStatementMakeScope` function)
-  // This is the workaround for the case
   cVisitors.BlockStatement = {
     enter(path, state) {
-      if (shouldBlockStatementMakeScope(path.parent)) {
-        skipToChildNodeVisitor.enter!.call({} as any, path, state)
+      if (!shouldBlockStatementMakeScope(path.parent)) return
+      if (isLoopOrCatchBody(path)) {
+        for (const statement of path.get('body')) registerBodyVars(statement, state.scope)
       }
+      skipToChildNodeVisitor.enter!.call({} as any, path, state)
     }
   }
 }
