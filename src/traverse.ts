@@ -67,6 +67,15 @@ export class Traverser {
     this.visitors = visitors
   }
 
+  private isDetached(path: NodePath): boolean {
+    let curr: NodePath | null = path
+    while (curr != null) {
+      if (curr.removed) return true
+      curr = curr.parentPath
+    }
+    return false
+  }
+
   visitPath<S>(
     visitorCtx: VisitorContext,
     path: NodePath,
@@ -77,7 +86,7 @@ export class Traverser {
     const { node, ctx } = path
     if (
       visitedPaths.has(path) ||
-      path.removed ||
+      this.isDetached(path) ||
       node == null
     ) {
       return
@@ -102,49 +111,55 @@ export class Traverser {
       }
     }
 
-    const keys = visitorKeys[nodeType] || Object.keys(node)
+    if (!this.isDetached(path)) {
+      const keys = visitorKeys[nodeType] || Object.keys(node)
 
-    for (let i = 0; i < keys.length; i++) {
-      const key = keys[i]
-      const value: Node | Node[] | null | undefined = (node as any)[key]
+      for (let i = 0; i < keys.length; i++) {
+        if (this.isDetached(path)) break
 
-      if (value == null) continue
+        const key = keys[i]
+        const value: Node | Node[] | null | undefined = (node as any)[key]
 
-      if (Array.isArray(value)) {
-        const childNodePaths = value.map((childNode, index) => (
-          NodePath.for({
-            node: childNode,
-            key: index,
-            listKey: key,
-            parentPath: path,
-            ctx: ctx
-          }).init()
-        ))
+        if (value == null) continue
 
-        for (let i = 0; i < childNodePaths.length; i++) {
-          this.visitPath(visitorCtx, childNodePaths[i], state, visitedPaths)
+        if (Array.isArray(value)) {
+          const childNodePaths = value.map((childNode, index) => (
+            NodePath.for({
+              node: childNode,
+              key: index,
+              listKey: key,
+              parentPath: path,
+              ctx: ctx
+            }).init()
+          ))
+
+          for (let i = 0; i < childNodePaths.length; i++) {
+            this.visitPath(visitorCtx, childNodePaths[i], state, visitedPaths)
+
+            if (visitorCtx.stopped) return cleanup()
+            if (this.isDetached(path)) break
+          }
+        } else if (typeof value.type === 'string') {
+          this.visitPath(
+            visitorCtx,
+            NodePath.for({
+              node: value,
+              key: key,
+              listKey: null,
+              parentPath: path,
+              ctx: ctx
+            }).init(),
+            state,
+            visitedPaths
+          )
 
           if (visitorCtx.stopped) return cleanup()
+          if (this.isDetached(path)) break
         }
-      } else if (typeof value.type === 'string') {
-        this.visitPath(
-          visitorCtx,
-          NodePath.for({
-            node: value,
-            key: key,
-            listKey: null,
-            parentPath: path,
-            ctx: ctx
-          }).init(),
-          state,
-          visitedPaths
-        )
-
-        if (visitorCtx.stopped) return cleanup()
       }
     }
 
-    if (!visitOnlyChildren && visitor.leave != null) {
+    if (!visitOnlyChildren && !this.isDetached(path) && visitor.leave != null) {
       visitor.leave.call(visitorCtx, path, state)
 
       if (visitorCtx.stopped) return cleanup()

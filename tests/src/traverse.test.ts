@@ -260,6 +260,96 @@ test('does not visit removed paths', () => {
   expect(mockFn).toHaveBeenCalledTimes(0)
 })
 
+describe('does not visit detached children after replacing or removing an ancestor', () => {
+  const makeProgram = () => ({
+    type: 'Program',
+    sourceType: 'script',
+    body: [
+      {
+        type: 'ExpressionStatement',
+        expression: {
+          type: 'MemberExpression',
+          computed: false,
+          optional: false,
+          object: { type: 'Identifier', name: 'oldObject' },
+          property: { type: 'Identifier', name: 'oldProperty' }
+        }
+      },
+      {
+        type: 'ExpressionStatement',
+        expression: { type: 'Identifier', name: 'liveSibling' }
+      }
+    ]
+  })
+
+  test('path.replaceWith in enter skips old children and visits replacement', () => {
+    const ast = makeProgram()
+    const visits: string[] = []
+
+    traverse(ast, {
+      MemberExpression(path) {
+        path.replaceWith({ type: 'Identifier', name: 'replacement' })
+      },
+      Identifier(path) {
+        visits.push(path.node.name)
+      }
+    })
+
+    expect(visits).toEqual(['replacement', 'liveSibling'])
+  })
+
+  test('path.remove in enter skips old children and visits live sibling', () => {
+    const ast = makeProgram()
+    const visits: string[] = []
+
+    traverse(ast, {
+      MemberExpression(path) {
+        path.remove()
+      },
+      Identifier(path) {
+        visits.push(path.node.name)
+      }
+    })
+
+    expect(visits).toEqual(['liveSibling'])
+  })
+
+  test('path.parentPath.remove in enter skips detached descendants and visits live sibling', () => {
+    const ast = makeProgram()
+    const visits: string[] = []
+
+    traverse(ast, {
+      MemberExpression(path) {
+        path.parentPath.remove()
+      },
+      Identifier(path) {
+        visits.push(path.node.name)
+      }
+    })
+
+    expect(visits).toEqual(['liveSibling'])
+  })
+
+  test('path.parentPath.replaceWithMultiple in enter skips detached descendants and visits replacements', () => {
+    const ast = makeProgram()
+    const visits: string[] = []
+
+    traverse(ast, {
+      MemberExpression(path) {
+        path.parentPath.replaceWithMultiple([
+          { type: 'ExpressionStatement', expression: { type: 'Identifier', name: 'first' } },
+          { type: 'ExpressionStatement', expression: { type: 'Identifier', name: 'second' } }
+        ])
+      },
+      Identifier(path) {
+        visits.push(path.node.name)
+      }
+    })
+
+    expect(visits).toEqual(['first', 'second', 'liveSibling'])
+  })
+})
+
 describe('stopping traversal does not traverse', () => {
   test('keyed children', () => {
     const ast = {
